@@ -34,8 +34,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, SetWindowSubclass, SIID_DELETE, SIID_DOCNOASSOC, SIID_FOLDER, SIID_RENAME,
-    SIID_SETTINGS,
+    DefSubclassProc, SetWindowSubclass, SIID_DELETE, SIID_FOLDER, SIID_RENAME,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GetClientRect, GetCursorPos, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT,
@@ -2925,7 +2924,7 @@ impl App {
             vec![
                 with_icon(Own { disabled: !shell::clipboard_has_files(), ..own(CMD_PASTE, hint(t!("Paste"), "Ctrl+V")) }, popup::Icon::Glyph(popup::glyph::PASTE)),
                 with_icon(own(CMD_NEW_FOLDER, hint(t!("New folder"), "Ctrl+Shift+N")), popup::Icon::Stock(SIID_FOLDER)),
-                with_icon(own(CMD_NEW_FILE, t!("New text document")), popup::Icon::Stock(SIID_DOCNOASSOC)),
+                with_icon(own(CMD_NEW_FILE, t!("New text document")), popup::Icon::Glyph(popup::glyph::NEW_FILE)),
                 with_icon(own(CMD_REFRESH, hint(t!("Refresh"), "F5")), popup::Icon::Glyph(popup::glyph::REFRESH)),
                 SEP,
                 with_icon(own(CMD_SEARCH_HERE, t!("Search in this folder")), popup::Icon::Glyph(popup::glyph::SEARCH)),
@@ -2988,7 +2987,7 @@ impl App {
             }
             (Err(e), _) => self.set_note(&t, e.clone()),
         }
-        let bottom = [with_icon(own(CMD_PROPERTIES, hint(t!("Properties"), "Alt+Enter")), popup::Icon::Stock(SIID_SETTINGS))];
+        let bottom = [with_icon(own(CMD_PROPERTIES, hint(t!("Properties"), "Alt+Enter")), popup::Icon::Glyph(popup::glyph::PROPERTIES))];
 
         let id = popup::show(self.hwnd(), at, &top, items, &bottom);
         self.end_menu_pointer();
@@ -3048,7 +3047,7 @@ impl App {
         if fixed_or_removable {
             top.push(own(CMD_FORMAT, t!("Format…")));
         }
-        let bottom = [with_icon(own(CMD_PROPERTIES, t!("Properties")), popup::Icon::Stock(SIID_SETTINGS))];
+        let bottom = [with_icon(own(CMD_PROPERTIES, t!("Properties")), popup::Icon::Glyph(popup::glyph::PROPERTIES))];
         let id = popup::show(self.hwnd(), at, &top, &[], &bottom);
         self.end_menu_pointer();
         match id {
@@ -3071,7 +3070,7 @@ impl App {
             with_icon(own(CMD_OPEN_TAB, t!("Open in new tab")), popup::Icon::Glyph(popup::glyph::NEW_TAB)),
             with_icon(own(CMD_ADD_FAVORITE, t!("Remove from favorites")), popup::Icon::Glyph(popup::glyph::STAR)),
         ];
-        let bottom = [with_icon(own(CMD_PROPERTIES, t!("Properties")), popup::Icon::Stock(SIID_SETTINGS))];
+        let bottom = [with_icon(own(CMD_PROPERTIES, t!("Properties")), popup::Icon::Glyph(popup::glyph::PROPERTIES))];
         let id = popup::show(self.hwnd(), at, &top, &[], &bottom);
         self.end_menu_pointer();
         let s = path.display().to_string();

@@ -46,6 +46,8 @@ pub mod glyph {
     pub const RENAME_MANY: char = '\u{E8AC}';
     pub const LOCK: char = '\u{E72E}';
     pub const TERMINAL: char = '\u{E756}';
+    pub const PROPERTIES: char = '\u{E946}';
+    pub const NEW_FILE: char = '\u{E8A5}';
 }
 
 /// One of our own commands. Ids sit above the shell's range (1..=0x7FFF); id 0 is a separator.
@@ -182,7 +184,34 @@ unsafe fn icon_alpha_bitmap(info: &ICONINFO) -> Option<HBITMAP> {
                 *c = (*c as u32 * a / 255) as u8;
             }
         }
+        edge_contrast(w, h, &mut color);
         dib(w, h, &color)
+    }
+}
+
+/// Darkens near-white pixels on an icon's outline so paper-like icons (thin pale border) stay
+/// visible on the light menu. `px` is premultiplied BGRA.
+fn edge_contrast(w: i32, h: i32, px: &mut [u8]) {
+    let (w, h) = (w as usize, h as usize);
+    if px.len() != w * h * 4 {
+        return;
+    }
+    let alpha: Vec<u8> = px.chunks_exact(4).map(|p| p[3]).collect();
+    let clear = |x: usize, y: usize, dx: isize, dy: isize| {
+        let (nx, ny) = (x as isize + dx, y as isize + dy);
+        nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize || alpha[ny as usize * w + nx as usize] < 64
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let a = px[i + 3];
+            if a < 200 || px[i..i + 3].iter().any(|&c| c < 200) {
+                continue;
+            }
+            if clear(x, y, -1, 0) || clear(x, y, 1, 0) || clear(x, y, 0, -1) || clear(x, y, 0, 1) {
+                px[i..i + 3].fill((0x80 * a as u32 / 255) as u8);
+            }
+        }
     }
 }
 
@@ -323,7 +352,8 @@ unsafe fn add_shell(
 
 /// The bitmap the shell extension supplied for `it`; failing that, a symbol for well-known items.
 unsafe fn shell_item_bitmap(it: &MenuItem) -> Option<HBITMAP> {
-    if let Some((w, h, px)) = it.icon_pixels() {
+    if let Some((w, h, mut px)) = it.icon_pixels() {
+        edge_contrast(w as i32, h as i32, &mut px);
         return unsafe { dib(w as i32, h as i32, &px) };
     }
     let label = it.label.to_lowercase();
