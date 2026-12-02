@@ -79,6 +79,8 @@ const CMD_RENAME_MANY: u32 = 0x8011;
 const CMD_LOCKS: u32 = 0x8012;
 const CMD_EJECT: u32 = 0x8013;
 const CMD_FORMAT: u32 = 0x8014;
+const CMD_RESCAN: u32 = 0x8015;
+const CMD_INSERT: u32 = 0x8016;
 
 /// How long a right-click waits for a shell menu that isn't prefetched yet.
 const MENU_WAIT: Duration = Duration::from_millis(150);
@@ -635,6 +637,8 @@ struct App {
     desktop: Option<PathBuf>,
     downloads: Option<PathBuf>,
     drives: RefCell<Vec<shell::Drive>>,
+    /// Removable drives ejected from here (root, title); kept in the sidebar so they can be inserted again.
+    ejected: RefCell<Vec<(PathBuf, String)>>,
     /// A WM_DEVICECHANGE refresh is already scheduled.
     devices_due: Cell<bool>,
     /// The newest address-bar suggestion request; older workers are dropped.
@@ -969,6 +973,11 @@ impl App {
         let favorites: Vec<Place> = self.favorites.borrow().iter().map(|p| self.place(p, &cwd, true)).collect();
         let drives: Vec<Place> =
             self.drives.borrow().iter().map(|d| self.place_drive(d, &cwd)).collect();
+        let mut drives = drives;
+        for (path, title) in self.ejected.borrow().iter() {
+            let icon = icon_image(IconKey::File(path.clone()));
+            drives.push(Place { title: title.clone().into(), path: path.display().to_string().into(), active: false, removable: false, icon });
+        }
         ui.set_favorites(ModelRc::from(Rc::new(VecModel::from(favorites))));
         ui.set_drives(ModelRc::from(Rc::new(VecModel::from(drives))));
     }
@@ -1005,6 +1014,9 @@ impl App {
     fn open_place(&self, path: &str) {
         let t = self.tab();
         let path = PathBuf::from(path);
+        if self.ejected.borrow().iter().any(|(p, _)| same_path(p, &path)) {
+            return self.rescan_drives();
+        }
         // Clicking the folder already shown is a no-op, unless search results hide it.
         if same_path(&t.cwd.borrow(), &path) && t.search.borrow().is_none() {
             return;
@@ -1399,6 +1411,17 @@ impl App {
             return;
         }
         slint::Timer::single_shot(Duration::from_millis(600), || post(|a| a.refresh_drives()));
+        // A freshly plugged volume can take seconds to mount; look again so it is not missed.
+        slint::Timer::single_shot(Duration::from_millis(3000), || post(|a| a.refresh_drives()));
+    }
+
+    /// Re-detects hardware off the UI thread, then refreshes the drive lists.
+    fn rescan_drives(&self) {
+        self.set_note(&self.tab(), t!("Scanning for drives…"));
+        thread::spawn(|| {
+            shell::rescan_devices();
+            post(|a| a.refresh_drives());
+        });
     }
 
     fn refresh_drives(&self) {
@@ -1411,8 +1434,17 @@ impl App {
     }
 
     fn drives_refreshed(&self, drives: Vec<shell::Drive>, rows: Vec<ThisPcRow>) {
+        // A removable drive that was not listed before has just been plugged in: open it.
+        let plugged = drives
+            .iter()
+            .find(|d| d.kind == "Removable Disk" && !self.drives.borrow().iter().any(|o| same_path(&o.path, &d.path)))
+            .map(|d| d.path.clone());
+        self.ejected.borrow_mut().retain(|(p, _)| !drives.iter().any(|d| same_path(&d.path, p)));
         *self.drives.borrow_mut() = drives;
         self.sync_places();
+        if let Some(p) = plugged {
+            self.navigate(&self.tab(), p, Hist::Push, None);
+        }
         // Refresh every tab that is showing "This PC" (search results and pending navigations
         // bring their own contents and are left alone).
         let ids: Vec<u64> = self
@@ -2908,11 +2940,13 @@ impl App {
         }
         if at_this_pc(&t) {
             if background {
-                let top = [own(CMD_REFRESH, hint(t!("Refresh"), "F5"))];
+                let top = [own(CMD_REFRESH, hint(t!("Refresh"), "F5")), own(CMD_RESCAN, t!("Scan for drives"))];
                 let id = popup::show(self.hwnd(), at, &top, &[], &[]);
                 self.end_menu_pointer();
                 if id == CMD_REFRESH {
                     self.reload(&t, After::default());
+                } else if id == CMD_RESCAN {
+                    self.rescan_drives();
                 }
                 return;
             }
@@ -3031,6 +3065,15 @@ impl App {
     /// Sidebar drive right-click: open, eject (removable only), format, properties.
     fn drive_menu(&self, path: &str, at: (i32, i32)) {
         let root = PathBuf::from(path);
+        if self.ejected.borrow().iter().any(|(p, _)| same_path(p, &root)) {
+            let top = [own(CMD_INSERT, t!("Insert"))];
+            let id = popup::show(self.hwnd(), at, &top, &[], &[]);
+            self.end_menu_pointer();
+            if id == CMD_INSERT {
+                self.rescan_drives();
+            }
+            return;
+        }
         if !self.drives.borrow().iter().any(|d| same_path(&d.path, &root)) {
             return self.favorite_menu(root, at);
         }
@@ -3095,11 +3138,15 @@ impl App {
         }
         let t = self.tab();
         self.set_note(&t, t!("Ejecting…"));
+        let title = self.drives.borrow().iter().find(|d| same_path(&d.path, &root)).map(|d| d.title.clone()).unwrap_or_else(|| root.display().to_string());
         thread::spawn(move || {
             let r = shell::eject(&root);
             post(move |a| {
                 let note = match r {
-                    Ok(()) => t!("{} ejected", root.display()),
+                    Ok(()) => {
+                        a.ejected.borrow_mut().push((root.clone(), title));
+                        t!("{} ejected", root.display())
+                    }
                     Err(e) => e,
                 };
                 a.set_note(&a.tab(), note);
@@ -4543,6 +4590,7 @@ fn main() -> Result<(), slint::PlatformError> {
             desktop,
             downloads,
             drives: RefCell::default(),
+            ejected: RefCell::default(),
             devices_due: Cell::new(false),
             suggest_seq: Arc::default(),
             drag_armed: Cell::new(false),

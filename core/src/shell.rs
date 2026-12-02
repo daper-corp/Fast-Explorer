@@ -802,3 +802,15 @@ mod tests {
         assert!(free <= total && total > 0);
     }
 }
+
+/// Asks Plug and Play to rescan every device, like Device Manager's "Scan for hardware changes";
+/// brings back a drive that was ejected without unplugging it.
+pub fn rescan_devices() {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Locate_DevNodeW, CM_Reenumerate_DevNode, CM_LOCATE_DEVNODE_NORMAL, CM_REENUMERATE_SYNCHRONOUS};
+    let mut root = 0u32;
+    unsafe {
+        if CM_Locate_DevNodeW(&mut root, windows::core::PCWSTR::null(), CM_LOCATE_DEVNODE_NORMAL).0 == 0 {
+            let _ = CM_Reenumerate_DevNode(root, CM_REENUMERATE_SYNCHRONOUS);
+        }
+    }
+}
