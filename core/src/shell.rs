@@ -90,7 +90,12 @@ pub fn run(op: &Op, owner: Option<isize>) -> io::Result<bool> {
             Op::Rename(p, name) => fo.RenameItem(&item(p)?, &HSTRING::from(name.as_str()), None)?,
         }
         fo.SetOperationFlags(flags)?;
-        fo.PerformOperations()?;
+        // Cancelling a conflict/confirm dialog makes PerformOperations fail with a "cancelled" code;
+        // that is a normal outcome, not an error.
+        if let Err(e) = fo.PerformOperations() {
+            // COPYENGINE_E_USER_CANCELLED, E_ABORT, HRESULT_FROM_WIN32(ERROR_CANCELLED)
+            return if matches!(e.code().0 as u32, 0x8027_0000 | 0x8000_4004 | 0x8007_04C7) { Ok(false) } else { Err(e) };
+        }
         Ok(!fo.GetAnyOperationsAborted()?.as_bool())
     })
 }
