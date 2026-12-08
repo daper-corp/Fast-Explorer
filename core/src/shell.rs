@@ -485,7 +485,88 @@ pub fn eject(root: &Path) -> Result<(), String> {
     ctl(FSCTL_LOCK_VOLUME, None).map_err(|_| crate::t!("Files are in use, so the drive cannot be ejected"))?;
     let _ = ctl(FSCTL_DISMOUNT_VOLUME, None);
     let _ = ctl(IOCTL_STORAGE_MEDIA_REMOVAL, Some(&PREVENT_MEDIA_REMOVAL { PreventMediaRemoval: false }));
+    // Remove the whole device like Explorer ("safe to remove"); the handle must be closed first.
+    if let Some(node) = device_node(*h) {
+        drop(h);
+        if request_eject(node) {
+            return Ok(());
+        }
+        // Vetoed or not removable: fall back to ejecting just the media.
+        let h = unsafe {
+            CreateFileW(&dev, 0xC000_0000, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
+        }
+        .map_err(|e| crate::t!("Eject failed: {}", e))?;
+        let h = unsafe { Owned::new(h) };
+        let mut n = 0u32;
+        return unsafe { DeviceIoControl(*h, IOCTL_STORAGE_EJECT_MEDIA, None, 0, None, 0, Some(&mut n), None) }
+            .map_err(|e| crate::t!("Eject failed: {}", e));
+    }
     ctl(IOCTL_STORAGE_EJECT_MEDIA, None).map_err(|e| crate::t!("Eject failed: {}", e))
+}
+
+/// The disk's Plug and Play node for an open volume handle: match its device number against
+/// every present disk interface.
+fn device_node(volume: HANDLE) -> Option<u32> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
+        CM_Get_Device_Interface_PropertyW, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL,
+    };
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_InstanceId, DEVPROPTYPE};
+    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER};
+    let number = |h: HANDLE| {
+        let mut d = STORAGE_DEVICE_NUMBER::default();
+        let mut n = 0u32;
+        unsafe { DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, None, 0, Some(&mut d as *mut _ as *mut _), size_of_val(&d) as u32, Some(&mut n), None) }
+            .ok()
+            .map(|()| (d.DeviceType, d.DeviceNumber))
+    };
+    let want = number(volume)?;
+    let mut len = 0u32;
+    unsafe { CM_Get_Device_Interface_List_SizeW(&mut len, &GUID_DEVINTERFACE_DISK, PCWSTR::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) };
+    let mut list = vec![0u16; len as usize];
+    unsafe { CM_Get_Device_Interface_ListW(&GUID_DEVINTERFACE_DISK, PCWSTR::null(), &mut list, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) };
+    for path in list.split(|&c| c == 0).filter(|p| !p.is_empty()) {
+        let mut wide = path.to_vec();
+        wide.push(0);
+        let Ok(h) = (unsafe { CreateFileW(PCWSTR(wide.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None) }) else { continue };
+        let h = unsafe { Owned::new(h) };
+        if number(*h) != Some(want) {
+            continue;
+        }
+        let mut ty = DEVPROPTYPE(0);
+        let mut id = vec![0u16; 512];
+        let mut size = (id.len() * 2) as u32;
+        let r = unsafe {
+            CM_Get_Device_Interface_PropertyW(PCWSTR(wide.as_ptr()), &DEVPKEY_Device_InstanceId, &mut ty, Some(id.as_mut_ptr() as *mut u8), &mut size, 0)
+        };
+        if r.0 != 0 {
+            return None;
+        }
+        let mut node = 0u32;
+        let r = unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) };
+        return (r.0 == 0).then_some(node);
+    }
+    None
+}
+
+/// Asks Plug and Play to remove the disk (and the USB device above it); false if vetoed.
+fn request_eject(disk: u32) -> bool {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_Parent, CM_Request_Device_EjectW};
+    let mut node = disk;
+    // The disk node itself is rarely "removable"; try it, then its parents (USBSTOR, USB).
+    for _ in 0..4 {
+        if unsafe { CM_Request_Device_EjectW(node, None, None, 0) }.0 == 0 {
+            return true;
+        }
+        let mut parent = 0u32;
+        if unsafe { CM_Get_Parent(&mut parent, node, 0) }.0 != 0 {
+            break;
+        }
+        node = parent;
+    }
+    false
 }
 
 /// Opens Windows' own Format dialog for the drive.
