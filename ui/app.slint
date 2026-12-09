@@ -995,7 +995,7 @@ export component AppWindow inherits Window {
                     }
                     // Divider between neighbours; hidden next to the active tab.
                     Rectangle {
-                        x: parent.width + 1px;
+                        x: parent.width - 1px; // inside the tab: the parent clips anything past its edge
                         y: 11px;
                         width: 1px;
                         height: 18px;
