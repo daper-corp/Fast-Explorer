@@ -1413,6 +1413,8 @@ impl App {
         slint::Timer::single_shot(Duration::from_millis(600), || post(|a| a.refresh_drives()));
         // A freshly plugged volume can take seconds to mount; look again so it is not missed.
         slint::Timer::single_shot(Duration::from_millis(3000), || post(|a| a.refresh_drives()));
+        // An optical disc can take ~10s to spin up and report its label and size.
+        slint::Timer::single_shot(Duration::from_millis(9000), || post(|a| a.refresh_drives()));
     }
 
     /// Re-detects hardware off the UI thread, then refreshes the drive lists.
@@ -4527,6 +4529,8 @@ fn log_panics() {
 
 fn main() -> Result<(), slint::PlatformError> {
     log_panics();
+    // Blank or unformatted discs and empty drives fail quietly instead of popping up Windows' "You need to format the disk" box.
+    unsafe { windows::Win32::System::Diagnostics::Debug::SetErrorMode(windows::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS) };
     apply_saved_lang();
     // The default OpenGL renderer needs ~1s to initialize; the plain file list renders fine on the CPU.
     // An explicit SLINT_BACKEND still wins. ponytail: revisit if scrolling is slow on very large displays.
