@@ -1444,8 +1444,17 @@ impl App {
         self.ejected.borrow_mut().retain(|(p, _)| !drives.iter().any(|d| same_path(&d.path, p)));
         *self.drives.borrow_mut() = drives;
         self.sync_places();
+        // Every fex window sees the same device event: let only the first one open the new window.
+        let plugged = plugged.filter(|_| claim_plug_event());
         if let Some(p) = plugged {
-            self.navigate(&self.tab(), p, Hist::Push, None);
+            // Open it in a new window brought to the front, leaving the current tab alone.
+            let exe = std::env::current_exe().unwrap_or_default();
+            match std::process::Command::new(exe).arg("--front").arg(&p).spawn() {
+                Ok(c) => unsafe {
+                    let _ = AllowSetForegroundWindow(c.id());
+                },
+                Err(e) => self.set_note(&self.tab(), t!("Launch failed: {}", e)),
+            }
         }
         // Refresh every tab that is showing "This PC" (search results and pending navigations
         // bring their own contents and are left alone).
@@ -4344,6 +4353,21 @@ fn save_favorites(favorites: &[PathBuf]) {
 static FRAME_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 /// Screen position requested by `--at=x,y`, applied once the native window exists.
 static AT: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
+/// True for the first window to claim a plug-in event; a named mutex held for 15s stops the others.
+fn claim_plug_event() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::{core::w, Win32::System::Threading::CreateMutexW};
+    let Ok(h) = (unsafe { CreateMutexW(None, false, w!("Local\\fex-usb-plugged")) }) else { return true };
+    let first = unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
+    let raw = h.0 as isize;
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(15));
+        let _ = unsafe { CloseHandle(windows::Win32::Foundation::HANDLE(raw as _)) };
+    });
+    first
+}
+/// `--front`: raise the window above others once it exists (e.g. opened for a plugged-in USB drive).
+static FRONT: AtomicBool = AtomicBool::new(false);
 
 /// A no-frame window loses the DWM border and drop shadow. Extending the frame by one
 /// pixel restores both without covering the client area; a maximized window must drop
@@ -4483,6 +4507,15 @@ fn install_native_hooks(weak: slint::Weak<AppWindow>, tries: u32) {
                 let _ = unsafe { SetWindowPos(HWND(hwnd as _), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
             }
             apply_window_frame(HWND(hwnd as _));
+            if FRONT.load(Relaxed) {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
+                unsafe {
+                    // A synthetic Alt tap lets a background process take the foreground.
+                    keybd_event(VK_MENU.0 as u8, 0, Default::default(), 0);
+                    keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(HWND(hwnd as _));
+                }
+            }
             tabdrag::mark(hwnd);
             install_history_buttons(hwnd);
             dnd::install(hwnd, dnd::Hooks { target_at: dnd_target_at, dropped: dnd_dropped, hover: dnd_hover, scroll: dnd_scroll, wheel: dnd_wheel });
@@ -4695,6 +4728,10 @@ fn main() -> Result<(), slint::PlatformError> {
         if let [x, y] = xy[..] {
             let _ = AT.set((x, y));
         }
+    }
+    if let Some(i) = args.iter().position(|a| a == "--front") {
+        args.remove(i);
+        FRONT.store(true, Relaxed);
     }
     let session = if args.is_empty() { update::take_session() } else { None };
     if let Some((active, tabs)) = session {
